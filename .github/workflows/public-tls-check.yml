@@ -1,0 +1,29 @@
+name: Check BlackMint public TLS
+on:
+  push:
+    branches:
+      - codex/blackmint-public-tls-check
+permissions: {}
+jobs:
+  public-tls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify the served BlackMint certificate chains
+        shell: bash
+        run: |
+          set -euo pipefail
+          for host in blackmintadvisory.com www.blackmintadvisory.com mta-sts.blackmintadvisory.com; do
+            printf '\n=== %s ===\n' "$host"
+            work="$(mktemp -d)"
+            timeout 18 openssl s_client -connect "$host:443" -servername "$host" -verify_hostname "$host" -verify_return_error -showcerts -CAfile /etc/ssl/certs/ca-certificates.crt < /dev/null > "$work/session" 2>&1
+            grep -E '^New, |^Verification:|^Verify return code:' "$work/session"
+            awk -v dir="$work" '/^-----BEGIN CERTIFICATE-----$/{file = dir "/chain-" ++count ".pem"} file{print > file} /^-----END CERTIFICATE-----$/{close(file); file=""}' "$work/session"
+            for cert in "$work"/chain-*.pem; do
+              openssl x509 -in "$cert" -noout -subject -issuer -startdate -enddate
+              openssl x509 -in "$cert" -noout -text | awk '/Public Key Algorithm:|Public-Key:|ASN1 OID:/{sub(/^[[:space:]]+/, ""); print}'
+            done
+          done
+          curl --silent --show-error --fail --max-time 12 https://mta-sts.blackmintadvisory.com/.well-known/mta-sts.txt |
+            diff -u <(printf '%s\n' 'version: STSv1' 'mode: testing' 'mx: blackmintadvisory-com.mail.protection.outlook.com' 'max_age: 86400') -
+          printf '\nMTA-STS testing policy matches.\n'
